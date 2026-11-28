@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -8,7 +7,6 @@ namespace AntigravityEnergy;
 public static class Program
 {
     private const string PanelMutexName = @"Local\AntigravityEnergy.Panel.v1";
-    private const string WatchMutexName = @"Local\AntigravityEnergy.Watch.v1";
 
     [STAThread]
     public static void Main(string[] args)
@@ -30,12 +28,6 @@ public static class Program
             return;
         }
 
-        if (args.Contains("--watch"))
-        {
-            RunHostWatcher();
-            return;
-        }
-
         if (args.Contains("--probe"))
         {
             var snap = QuotaProbe.FetchAsync().GetAwaiter().GetResult();
@@ -52,60 +44,27 @@ public static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         app.DispatcherUnhandledException += (_, e) =>
         {
-            try
-            {
-                string logDir = Path.Combine(AppSettings.Root, "state");
-                Directory.CreateDirectory(logDir);
-                File.AppendAllText(Path.Combine(logDir, "errors.log"), $"{DateTime.Now:s} {e.Exception}\n");
-            }
-            catch { }
+            LogError(e.Exception);
             e.Handled = true;
         };
 
-        app.Run(new EnergyWindow(AppSettings.Load()));
+        // Existing --watch launchers also use this resident instance. It can
+        // bind to a host that opens later without first showing the WPF window.
+        var window = new EnergyWindow(AppSettings.Load());
+        app.MainWindow = window;
+        app.Startup += (_, _) => window.Start();
+        app.Run();
         mutex.ReleaseMutex();
     }
 
-    /// <summary>
-    /// Lightweight background watcher: automatically starts the energy bar whenever Antigravity.exe launches.
-    /// </summary>
-    private static void RunHostWatcher()
+    internal static void LogError(Exception exception)
     {
-        using var watchMutex = new Mutex(true, WatchMutexName, out bool isFirstWatcher);
-        if (!isFirstWatcher) return;
-
-        string? exePath = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(exePath)) return;
-
-        bool wasHostRunning = false;
-        bool firstCheck = true;
-        while (true)
+        try
         {
-            try
-            {
-                bool hostRunning = Process.GetProcessesByName("Antigravity").Length > 0;
-                if (hostRunning && (firstCheck || !wasHostRunning))
-                {
-                    if (!IsPanelRunning())
-                    {
-                        Process.Start(new ProcessStartInfo(exePath) { UseShellExecute = true });
-                    }
-                }
-                wasHostRunning = hostRunning;
-                firstCheck = false;
-            }
-            catch { }
-            Thread.Sleep(2500);
+            string logDir = Path.Combine(AppSettings.Root, "state");
+            Directory.CreateDirectory(logDir);
+            File.AppendAllText(Path.Combine(logDir, "errors.log"), $"{DateTime.Now:s} {exception}\n");
         }
-    }
-
-    private static bool IsPanelRunning()
-    {
-        if (Mutex.TryOpenExisting(PanelMutexName, out var existing))
-        {
-            existing.Dispose();
-            return true;
-        }
-        return false;
+        catch { }
     }
 }

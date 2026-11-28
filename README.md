@@ -50,7 +50,7 @@
 
 ### ⚡ 推荐：一键全部安装 / 官方更新后 3 秒一键恢复
 
-> **前提**：电脑已安装 Python 3（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。
+> **前提**：电脑已安装 Python 3.10+（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。表情包插件还需要 Antigravity 能通过 `PATH` 找到 Node.js（`node`），能量条需要下文所列的 .NET Desktop Runtime。
 
 1. **下载本项目**并解压到本地目录。
 2. 直接双击根目录的 **`一键全部安装.bat`**（自动关闭 Antigravity → 安装星轨皮肤与右键增强 → 同步表情包插件与 136×136 补丁 → 启动左下角能量条）。
@@ -65,7 +65,7 @@
 
 #### 一、单独安装星轨动态皮肤
 
-> **前提**：电脑已安装 Python 3（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。
+> **前提**：电脑已安装 Python 3.10+（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。
 
 1. **下载本项目**并解压到本地目录。
 2. **完全退出 Antigravity**（注意右键右下角系统托盘图标彻底退出）。
@@ -84,7 +84,7 @@ python hakimi_theme_patch.py uninstall            # 100% 无损卸载
 
 ### 二、启动左下角悬浮能量条
 
-> **前提**：Windows 系统需安装 [.NET 9.0 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/9.0)（x64）。
+> **前提**：Windows 系统需安装 [.NET 8.0 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)（x64）。
 
 - **直接启动**：进入 `energy-widget/` 目录，双击 **`打开能量条.cmd`** 即可自动吸附在 Antigravity 左下角。
 - **开启开机自动守护**：右键 **`Enable-Autostart.ps1`** -> `使用 PowerShell 运行`（关闭则运行 `Disable-Autostart.ps1`）。
@@ -96,6 +96,8 @@ python hakimi_theme_patch.py uninstall            # 100% 无损卸载
   ```
 
 ### 三、安装专属表情包插件（`hakimi-meme/`）
+
+> **前提**：Antigravity 启动插件时需要通过 `PATH` 找到 Node.js（`node`），并能通过 `py -3` 或 `python` 启动 Python 3.10+。
 
 1. 进入 `hakimi-meme/` 目录，双击 **`install.bat`**（会自动安装插件到 `%USERPROFILE%\.gemini\config\plugins\hakimi-meme`）。
 2. （可选，强烈推荐）完全退出 Antigravity 后双击 **`install-desktop.bat`**，把聊天中的表情包显示尺寸精调为精致的 `136×136px`（自定义安装路径同样支持拖放 `app.asar` 到脚本上）。

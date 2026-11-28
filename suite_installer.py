@@ -70,9 +70,10 @@ def do_install(explicit_path: str | None) -> int:
     print("\n[3/4] 正在同步表情包插件并安装 136x136 缩小补丁...")
     sync_hakimi_meme()
     css_py = ROOT / "hakimi-meme" / "scripts" / "desktop_css.py"
+    sticker_rc = 0
     if css_py.is_file():
-        rc2 = run_py(css_py, ["install", *extra])
-        if rc2 != 0:
+        sticker_rc = run_py(css_py, ["install", *extra])
+        if sticker_rc != 0:
             print("[警告] 表情包缩小补丁安装未完成，可稍后单独重试。")
 
     print("\n[4/4] 正在启动左下角悬浮能量条...")
@@ -83,6 +84,8 @@ def do_install(explicit_path: str | None) -> int:
         subprocess.Popen([str(exe), "--watch"], cwd=str(exe.parent), creationflags=subprocess.DETACHED_PROCESS)
         print("已启动 AntigravityEnergy 悬浮能量条！")
 
+    if sticker_rc != 0:
+        return sticker_rc
     print("\n✨ 全部安装完成！现在重新打开 Antigravity 即可享受完整星轨三件套！")
     return 0
 
@@ -98,10 +101,11 @@ def do_uninstall(explicit_path: str | None) -> int:
 
     extra = [explicit_path] if explicit_path else []
     print("\n[2/3] 正在 100% 无损还原皮肤补丁与表情包样式补丁...")
-    run_py(ROOT / "hakimi_theme_patch.py", ["uninstall", *extra])
+    theme_rc = run_py(ROOT / "hakimi_theme_patch.py", ["uninstall", *extra])
     css_py = ROOT / "hakimi-meme" / "scripts" / "desktop_css.py"
+    sticker_rc = 0
     if css_py.is_file():
-        run_py(css_py, ["uninstall", *extra])
+        sticker_rc = run_py(css_py, ["uninstall", *extra])
 
     print("\n[3/3] 正在关闭能量条开机自启...")
     ps1 = ROOT / "energy-widget" / "Disable-Autostart.ps1"
@@ -111,7 +115,10 @@ def do_uninstall(explicit_path: str | None) -> int:
             check=False,
         )
 
-    print("\n✨ 已全部无损卸载并还原为原版 Antigravity！")
+    if theme_rc != 0 or sticker_rc != 0:
+        print("\n[警告] 补丁卸载未完成，请查看上方错误。")
+        return theme_rc or sticker_rc
+    print("\n✨ 已移除星轨皮肤与表情包样式补丁。")
     return 0
 
 

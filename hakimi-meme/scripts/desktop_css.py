@@ -130,6 +130,13 @@ def find_asar(explicit: str | None = None) -> Path:
         if c:
             return c
         raise FileNotFoundError(f"指定的路径下未找到 app.asar：{explicit}")
+
+    env_path = os.environ.get("ANTIGRAVITY_ASAR")
+    if env_path:
+        c = _resolve_asar(env_path)
+        if c:
+            return c
+
     for p in [
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/antigravity/resources/app.asar",
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Antigravity/resources/app.asar",

@@ -1,9 +1,11 @@
-{
+﻿{
   "anchor": "sidebar-bottom",
   "activeGroupId": "gemini-models",
   "pollIntervalSeconds": 20,
   "contextLimitTokens": 300000,
-  "customOffsetX": 0,
-  "customOffsetY": 0,
-  "sidebarEstimate": 248
+  "sidebarEstimate": 248,
+  "offsetX": null,
+  "offsetY": null,
+  "displayMode": "Collapsed",
+  "resumeMode": "Collapsed"
 }

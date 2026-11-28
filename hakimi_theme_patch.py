@@ -630,19 +630,28 @@ html.hakimi-theme-on #hakimi-theme-stage {
 
 /* Keep ONLY the main app root layered above stage (NEVER touch position:fixed portals/lightboxes/dialogs!) */
 html.hakimi-theme-on [data-hk-app-root="1"] {
-  position: relative;
-  z-index: 1;
+  z-index: 1 !important;
+  background: transparent !important;
+  background-color: transparent !important;
+}
+html.hakimi-theme-on [data-hk-app-root="1"][data-hk-pos-static="1"] {
+  position: relative !important;
 }
 
 /* Transparent main chat stage & fade masks */
 html.hakimi-theme-on [data-hk-surface="stage"] {
   background: transparent !important;
   background-color: transparent !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 html.hakimi-theme-on [data-hk-surface="fade"] {
   background: transparent !important;
   background-color: transparent !important;
   background-image: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* Top bars, tab bars, window controls: unified deep starry-indigo (zero harsh black!) */
@@ -1385,32 +1394,84 @@ def build_inject_js(assets: dict) -> bytes:
     }}
   }}
 
+  const colorCache = new Map();
+  let colorProbeCtx = null;
+
+  function parseCssColor(bgStr) {{
+    if (!bgStr || bgStr === 'transparent' || bgStr === 'none' || bgStr === 'rgba(0, 0, 0, 0)') return null;
+    const hit = colorCache.get(bgStr);
+    if (hit !== undefined) return hit;
+
+    let res = null;
+    const m = bgStr.match(/^rgba?\\(\\s*([\\d.]+)[\\s,]+([\\d.]+)[\\s,]+([\\d.]+)(?:[\\s,/]+([\\d.]+%?))?\\s*\\)$/i);
+    if (m) {{
+      let a = 1;
+      if (m[4] !== undefined) {{
+        a = m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+      }}
+      res = {{ r: +m[1], g: +m[2], b: +m[3], a }};
+    }} else {{
+      try {{
+        if (!colorProbeCtx) {{
+          const cv = document.createElement('canvas');
+          cv.width = 1;
+          cv.height = 1;
+          colorProbeCtx = cv.getContext('2d', {{ willReadFrequently: true }});
+        }}
+        if (colorProbeCtx) {{
+          colorProbeCtx.clearRect(0, 0, 1, 1);
+          colorProbeCtx.fillStyle = 'rgba(0,0,0,0)';
+          colorProbeCtx.fillStyle = bgStr;
+          colorProbeCtx.fillRect(0, 0, 1, 1);
+          const d = colorProbeCtx.getImageData(0, 0, 1, 1).data;
+          res = {{ r: d[0], g: d[1], b: d[2], a: d[3] / 255 }};
+        }}
+      }} catch (_) {{}}
+    }}
+    if (res && res.a <= 0.01) res = null;
+    if (colorCache.size > 512) colorCache.clear();
+    colorCache.set(bgStr, res);
+    return res;
+  }}
+
   function parseDarkOpaqueBg(bgStr) {{
-    if (!bgStr || bgStr === 'transparent' || bgStr === 'rgba(0, 0, 0, 0)') return false;
-    const m = bgStr.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
-    if (!m) return false;
-    const r = +m[1], g = +m[2], b = +m[3], a = m[4] === undefined ? 1 : +m[4];
-    return a > 0.72 && r < 58 && g < 58 && b < 68 && (b - r < 14);
+    const c = parseCssColor(bgStr);
+    if (!c || c.a <= 0.45) return false;
+    const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    const chroma = Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b);
+    return lum < 82 && chroma < 68;
   }}
 
   function isDarkGradientFade(bgImg) {{
     if (!bgImg || bgImg === 'none' || !bgImg.includes('gradient')) return false;
-    return /rgb\\(\\s*[0-5]?\\d\\s*,\\s*[0-5]?\\d\\s*,\\s*[0-6]?\\d/.test(bgImg) ||
-           /rgba\\(\\s*[0-5]?\\d\\s*,\\s*[0-5]?\\d\\s*,\\s*[0-6]?\\d/.test(bgImg);
+    if (/rgba?\\(\\s*[0-7]?\\d[\\s,]+\\s*[0-7]?\\d[\\s,]+\\s*[0-8]?\\d/i.test(bgImg)) return true;
+    const m = bgImg.match(/okl(?:ab|ch)\\(\\s*([\\d.]+%?)/i);
+    if (m) {{
+      const l = m[1].endsWith('%') ? parseFloat(m[1]) / 100 : parseFloat(m[1]);
+      if (l < 0.45) return true;
+    }}
+    const ms = bgImg.match(/color\\(\\s*srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)/i);
+    if (ms && (+ms[1] < 0.35 && +ms[2] < 0.35 && +ms[3] < 0.42)) return true;
+    return false;
   }}
 
-  function isInsideOverlay(el) {{
+  function isExplicitPortalNode(el) {{
+    if (!el || !el.getAttribute) return false;
+    const role = el.getAttribute('role');
+    if (role && SKIP_ROLES.has(role)) return true;
+    if (el.getAttribute('aria-modal') === 'true') return true;
+    return Boolean(
+      el.hasAttribute('data-radix-popper-content-wrapper') ||
+      el.hasAttribute('data-radix-portal') ||
+      el.hasAttribute('data-floating-ui-portal')
+    );
+  }}
+
+  function isInsideOverlay(el, appRootEl) {{
     let cur = el;
     while (cur && cur !== document.body) {{
-      const role = cur.getAttribute && cur.getAttribute('role');
-      if (role && SKIP_ROLES.has(role)) return true;
-      if (cur.getAttribute && cur.getAttribute('aria-modal') === 'true') return true;
-      if (cur.hasAttribute && (
-        cur.hasAttribute('data-radix-popper-content-wrapper') ||
-        cur.hasAttribute('data-radix-portal') ||
-        cur.hasAttribute('data-floating-ui-portal')
-      )) return true;
-      if (cur.parentElement === document.body && !HK_OWN_IDS.has(cur.id)) {{
+      if (isExplicitPortalNode(cur)) return true;
+      if (cur.parentElement === document.body && cur !== appRootEl && cur.getAttribute('data-hk-app-root') !== '1' && !HK_OWN_IDS.has(cur.id)) {{
         const pos = getComputedStyle(cur).position;
         if (pos === 'fixed') return true;
       }}
@@ -1419,14 +1480,14 @@ def build_inject_js(assets: dict) -> bytes:
     return false;
   }}
 
-  function isFullscreenModal(el, vw, vh) {{
+  function isFullscreenModal(el, vw, vh, appRootEl) {{
     let cur = el;
     while (cur && cur !== document.body) {{
       const role = cur.getAttribute && cur.getAttribute('role');
       if (role === 'dialog' || role === 'alertdialog' || (cur.getAttribute && cur.getAttribute('aria-modal') === 'true')) {{
         return true;
       }}
-      if (cur.parentElement === document.body && !HK_OWN_IDS.has(cur.id)) {{
+      if (cur.parentElement === document.body && cur !== appRootEl && cur.getAttribute('data-hk-app-root') !== '1' && !HK_OWN_IDS.has(cur.id)) {{
         const st = getComputedStyle(cur);
         if (st.position === 'fixed') {{
           const r = cur.getBoundingClientRect();
@@ -1439,45 +1500,111 @@ def build_inject_js(assets: dict) -> bytes:
   }}
 
   function markAppRoot(vw, vh) {{
-    if (!document.body) return;
+    if (!document.body) return null;
     const kids = document.body.children;
+    let chosen = null;
     for (let i = 0; i < kids.length; i++) {{
       const k = kids[i];
-      if (HK_OWN_IDS.has(k.id)) continue;
-      const role = k.getAttribute && k.getAttribute('role');
-      const isPortal = (role && SKIP_ROLES.has(role)) ||
-        k.getAttribute('aria-modal') === 'true' ||
-        k.hasAttribute('data-radix-portal') ||
-        k.hasAttribute('data-radix-popper-content-wrapper') ||
-        k.hasAttribute('data-floating-ui-portal');
-      const st = getComputedStyle(k);
-      if (isPortal || st.position === 'fixed' || st.position === 'absolute') {{
-        if (k.hasAttribute('data-hk-app-root')) k.removeAttribute('data-hk-app-root');
-        continue;
+      if (HK_OWN_IDS.has(k.id) || isExplicitPortalNode(k)) continue;
+      if (k.id === 'root' || k.id === 'app' || k.id === 'workbench' || (k.classList && k.classList.contains('monaco-workbench'))) {{
+        chosen = k;
+        break;
       }}
       const r = k.getBoundingClientRect();
-      if (k.id === 'root' || k.id === 'app' || (r.width >= vw * 0.7 && r.height >= vh * 0.7)) {{
-        if (k.getAttribute('data-hk-app-root') !== '1') k.setAttribute('data-hk-app-root', '1');
+      if (r.width >= vw * 0.7 && r.height >= vh * 0.7 && k.querySelector && k.querySelector('textarea, [contenteditable="true"], aside, nav, main')) {{
+        chosen = k;
+        break;
       }}
     }}
+    if (!chosen) {{
+      for (let i = 0; i < kids.length; i++) {{
+        const k = kids[i];
+        if (HK_OWN_IDS.has(k.id) || isExplicitPortalNode(k)) continue;
+        const r = k.getBoundingClientRect();
+        if (r.width >= vw * 0.7 && r.height >= vh * 0.7) {{
+          chosen = k;
+          break;
+        }}
+      }}
+    }}
+    for (let i = 0; i < kids.length; i++) {{
+      const k = kids[i];
+      if (k === chosen) {{
+        if (k.getAttribute('data-hk-app-root') !== '1') k.setAttribute('data-hk-app-root', '1');
+        const pos = getComputedStyle(k).position;
+        if (pos === 'static') {{
+          if (k.getAttribute('data-hk-pos-static') !== '1') k.setAttribute('data-hk-pos-static', '1');
+        }} else if (k.hasAttribute('data-hk-pos-static')) {{
+          k.removeAttribute('data-hk-pos-static');
+        }}
+      }} else {{
+        if (k.hasAttribute('data-hk-app-root')) k.removeAttribute('data-hk-app-root');
+        if (k.hasAttribute('data-hk-pos-static')) k.removeAttribute('data-hk-pos-static');
+      }}
+    }}
+    return chosen;
+  }}
+
+  function hasLargeEmbeddedFrame(el, elRect, vh) {{
+    const frames = el.querySelectorAll ? el.querySelectorAll('iframe, webview') : [];
+    for (let i = 0; i < frames.length; i++) {{
+      const fr = frames[i].getBoundingClientRect();
+      if (fr.width >= 200 && fr.height >= vh * 0.35 && fr.width >= elRect.width * 0.58) {{
+        return true;
+      }}
+    }}
+    return false;
+  }}
+
+  function isCodeOrMediaElement(el) {{
+    if (!el || !el.closest) return false;
+    return Boolean(el.closest('pre, code, .monaco-editor, .cm-editor, .xterm, table, img, video, svg, canvas, iframe, webview'));
   }}
 
   function scanAndLayout() {{
     if (!document.documentElement.classList.contains('hakimi-theme-on') || !stageEl) return;
     const vw = window.innerWidth || 1920;
     const vh = window.innerHeight || 1080;
-    markAppRoot(vw, vh);
+    const appRootEl = markAppRoot(vw, vh);
+
+    // 1. Locate composer boxes first so main chat column is never mistaken for a right-hand preview pane
+    let primaryComposerEl = null;
+    let primaryComposerRect = null;
+    const composerAncestors = new Set();
+    const inputs = document.body ? document.body.querySelectorAll('textarea, [contenteditable="true"]') : [];
+    for (let i = 0; i < inputs.length; i++) {{
+      if (isFullscreenModal(inputs[i], vw, vh, appRootEl)) continue;
+      let cur = inputs[i].parentElement;
+      for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++, cur = cur.parentElement) {{
+        const cr = cur.getBoundingClientRect();
+        const cst = getComputedStyle(cur);
+        const hasBorder = parseFloat(cst.borderTopWidth) > 0 || parseFloat(cst.borderRadius) >= 10;
+        if (hasBorder && cr.height >= 44 && cr.height <= 380 && cr.width >= 220 && cr.width <= 1020 && cr.top > 56) {{
+          if (cur.getAttribute('data-hk-surface') !== 'composer') cur.setAttribute('data-hk-surface', 'composer');
+          if (!primaryComposerRect || cr.width > primaryComposerRect.width) {{
+            primaryComposerEl = cur;
+            primaryComposerRect = cr;
+          }}
+          let anc = cur.parentElement;
+          while (anc && anc !== document.body && anc !== document.documentElement) {{
+            composerAncestors.add(anc);
+            anc = anc.parentElement;
+          }}
+          break;
+        }}
+      }}
+    }}
 
     let sidebarRight = 0;
     let topChromeBottom = 34;
     let rightPaneLeft = vw;
     let sidebarEl = null;
 
-    const nodes = document.body ? document.body.querySelectorAll('div, main, section, aside, nav, header, footer, article, button, form') : [];
+    const nodes = document.body ? document.body.querySelectorAll('div, main, section, aside, nav, header, footer, article, button, form, ul, ol') : [];
     for (let i = 0; i < nodes.length; i++) {{
       const el = nodes[i];
       if (HK_OWN_IDS.has(el.id) || stageEl.contains(el)) continue;
-      if (isFullscreenModal(el, vw, vh)) {{
+      if (isFullscreenModal(el, vw, vh, appRootEl)) {{
         if (el.hasAttribute('data-hk-surface')) el.removeAttribute('data-hk-surface');
         continue;
       }}
@@ -1485,9 +1612,10 @@ def build_inject_js(assets: dict) -> bytes:
       if (rect.width < 18 || rect.height < 8) continue;
 
       const curSurf = el.getAttribute('data-hk-surface');
+      if (curSurf === 'composer') continue;
       const st = getComputedStyle(el);
 
-      if (rect.left <= 16 && rect.width >= 160 && rect.width <= 380 && rect.height >= vh * 0.58) {{
+      if (rect.left <= 16 && rect.width >= 160 && rect.width <= 380 && rect.height >= vh * 0.58 && !composerAncestors.has(el)) {{
         const isSidebarLike = (curSurf === 'sidebar') || el.tagName === 'ASIDE' || el.tagName === 'NAV' || parseDarkOpaqueBg(st.backgroundColor);
         if (isSidebarLike) {{
           if (curSurf !== 'sidebar') el.setAttribute('data-hk-surface', 'sidebar');
@@ -1497,7 +1625,7 @@ def build_inject_js(assets: dict) -> bytes:
         }}
       }}
 
-      if (rect.top <= 4 && rect.left <= 30 && rect.width >= vw * 0.72 && rect.height >= 24 && rect.height <= 80) {{
+      if (rect.top <= 4 && rect.left <= 30 && rect.width >= vw * 0.72 && rect.height >= 24 && rect.height <= 80 && !composerAncestors.has(el)) {{
         if (curSurf === 'chrome' || parseDarkOpaqueBg(st.backgroundColor)) {{
           if (curSurf !== 'chrome') el.setAttribute('data-hk-surface', 'chrome');
           topChromeBottom = Math.max(topChromeBottom, Math.round(rect.bottom));
@@ -1505,20 +1633,25 @@ def build_inject_js(assets: dict) -> bytes:
         }}
       }}
 
-      if (rect.left > vw * 0.28 && rect.height >= vh * 0.45 && el.querySelector('iframe, webview')) {{
+      const isRightSideSplit = primaryComposerRect
+        ? (!el.contains(primaryComposerEl) && rect.left >= primaryComposerRect.right - 20)
+        : (rect.left > vw * 0.44);
+      if (isRightSideSplit && rect.left > vw * 0.32 && rect.height >= vh * 0.45 && hasLargeEmbeddedFrame(el, rect, vh)) {{
         if (curSurf !== 'pane') el.setAttribute('data-hk-surface', 'pane');
         rightPaneLeft = Math.min(rightPaneLeft, Math.round(rect.left));
         continue;
+      }} else if (curSurf === 'pane') {{
+        el.removeAttribute('data-hk-surface');
       }}
 
-      if (isInsideOverlay(el)) {{
+      if (isInsideOverlay(el, appRootEl)) {{
         if (parseDarkOpaqueBg(st.backgroundColor) && rect.width >= 100 && rect.height >= 28) {{
           if (curSurf !== 'card') el.setAttribute('data-hk-surface', 'card');
         }}
         continue;
       }}
 
-      if (rect.width >= vw * 0.18 && rect.height <= 160 && isDarkGradientFade(st.backgroundImage)) {{
+      if (rect.width >= vw * 0.18 && rect.height <= 240 && isDarkGradientFade(st.backgroundImage)) {{
         if (curSurf !== 'fade') el.setAttribute('data-hk-surface', 'fade');
         continue;
       }}
@@ -1528,14 +1661,16 @@ def build_inject_js(assets: dict) -> bytes:
         continue;
       }}
 
+      if (isCodeOrMediaElement(el)) continue;
+
       if (!parseDarkOpaqueBg(st.backgroundColor)) continue;
 
-      if (rect.top <= 90 && rect.height >= 22 && rect.height <= 64 && rect.width >= 160) {{
+      if (rect.top <= 90 && rect.height >= 22 && rect.height <= 64 && rect.width >= 160 && !composerAncestors.has(el)) {{
         if (curSurf !== 'chrome') el.setAttribute('data-hk-surface', 'chrome');
         continue;
       }}
 
-      if (rect.height >= 32 && rect.height <= 260 && rect.width >= 44 && rect.width <= 960 && parseFloat(st.borderRadius) >= 8) {{
+      if (rect.height >= 32 && rect.height <= 260 && rect.width >= 44 && rect.width <= 960 && parseFloat(st.borderRadius) >= 8 && !composerAncestors.has(el)) {{
         if (!el.querySelector('textarea, [contenteditable="true"], iframe, webview')) {{
           if (rect.width <= 460 && parseFloat(st.borderRadius) >= 14 && rect.height <= 120) {{
             if (curSurf !== 'bubble') el.setAttribute('data-hk-surface', 'bubble');
@@ -1546,22 +1681,8 @@ def build_inject_js(assets: dict) -> bytes:
         }}
       }}
 
-      if (rect.height >= vh * 0.45 && rect.width >= 260) {{
+      if (rect.height >= vh * 0.38 && rect.width >= 260) {{
         if (curSurf !== 'stage') el.setAttribute('data-hk-surface', 'stage');
-      }}
-    }}
-
-    const inputs = document.body ? document.body.querySelectorAll('textarea, [contenteditable="true"]') : [];
-    for (let i = 0; i < inputs.length; i++) {{
-      let cur = inputs[i].parentElement;
-      for (let depth = 0; depth < 6 && cur && cur !== document.body; depth++, cur = cur.parentElement) {{
-        const cr = cur.getBoundingClientRect();
-        const cst = getComputedStyle(cur);
-        const hasBorder = parseFloat(cst.borderTopWidth) > 0 || parseFloat(cst.borderRadius) >= 10;
-        if (hasBorder && cr.height >= 48 && cr.height <= 360 && cr.width >= 220 && cr.width <= 960 && cr.bottom > vh * 0.55) {{
-          if (cur.getAttribute('data-hk-surface') !== 'composer') cur.setAttribute('data-hk-surface', 'composer');
-          break;
-        }}
       }}
     }}
 
@@ -1574,9 +1695,8 @@ def build_inject_js(assets: dict) -> bytes:
         const sst = getComputedStyle(se);
         const rad = parseFloat(sst.borderRadius) || 0;
         const hasBorder = parseFloat(sst.borderTopWidth) > 0 && sst.borderTopColor !== 'rgba(0, 0, 0, 0)';
-        const bgM = sst.backgroundColor && sst.backgroundColor.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
-        const bgAlpha = bgM ? (bgM[4] === undefined ? 1 : +bgM[4]) : 0;
-        const isNeutralBg = bgM && bgAlpha > 0.04 && Math.abs(+bgM[3] - +bgM[1]) < 16;
+        const bgC = parseCssColor(sst.backgroundColor);
+        const isNeutralBg = bgC && bgC.a > 0.04 && Math.abs(bgC.b - bgC.r) < 28;
         const isActiveHint = se.getAttribute('aria-selected') === 'true' || se.getAttribute('aria-current') === 'page' || (rad >= 6 && hasBorder && isNeutralBg);
         if (isActiveHint) {{
           if (se.getAttribute('data-hk-surface') !== 'sidebar-active') se.setAttribute('data-hk-surface', 'sidebar-active');
@@ -1594,6 +1714,48 @@ def build_inject_js(assets: dict) -> bytes:
     stageEl.style.top = stageTop + 'px';
     stageEl.style.width = stageW + 'px';
     stageEl.style.height = stageH + 'px';
+
+    // 2. Deep stage unblocking: pierce any remaining opaque/translucent wrapper along composer ancestors & stage hit-test rays
+    const stageCandidates = new Set(composerAncestors);
+    const samplePoints = [
+      [stageLeft + stageW * 0.50, stageTop + stageH * 0.42],
+      [stageLeft + stageW * 0.50, stageTop + stageH * 0.20],
+      [stageLeft + stageW * 0.28, stageTop + stageH * 0.48],
+      [stageLeft + stageW * 0.72, stageTop + stageH * 0.48],
+    ];
+    for (let p = 0; p < samplePoints.length; p++) {{
+      const px = Math.min(vw - 4, Math.max(4, Math.round(samplePoints[p][0])));
+      const py = Math.min(vh - 4, Math.max(4, Math.round(samplePoints[p][1])));
+      const hitStack = document.elementsFromPoint ? document.elementsFromPoint(px, py) : [];
+      for (let h = 0; h < hitStack.length; h++) {{
+        let cur = hitStack[h];
+        while (cur && cur !== document.body && cur !== document.documentElement) {{
+          stageCandidates.add(cur);
+          cur = cur.parentElement;
+        }}
+      }}
+    }}
+
+    stageCandidates.forEach((el) => {{
+      if (!el || el === appRootEl || el === stageEl || HK_OWN_IDS.has(el.id) || stageEl.contains(el)) return;
+      if (sidebarEl && (el === sidebarEl || sidebarEl.contains(el))) return;
+      if (el.closest && el.closest('[data-hk-surface="pane"], [data-hk-surface="chrome"], [data-hk-surface="composer"], [data-hk-surface="sidebar"]')) return;
+      if (isFullscreenModal(el, vw, vh, appRootEl) || isInsideOverlay(el, appRootEl) || isCodeOrMediaElement(el)) return;
+      const curSurf = el.getAttribute('data-hk-surface');
+      if (curSurf === 'bubble' || curSurf === 'card') return;
+      const r = el.getBoundingClientRect();
+      const minH = composerAncestors.has(el) ? stageH * 0.30 : stageH * 0.45;
+      if (r.width < 260 || r.height < minH) return;
+      const st = getComputedStyle(el);
+      const hasBg = Boolean(parseCssColor(st.backgroundColor)) ||
+        (st.backgroundImage && st.backgroundImage !== 'none') ||
+        (st.backdropFilter && st.backdropFilter !== 'none') ||
+        (st.webkitBackdropFilter && st.webkitBackdropFilter !== 'none');
+      if (hasBg && curSurf !== 'stage') {{
+        el.setAttribute('data-hk-surface', 'stage');
+      }}
+    }});
+
     renderCrispStarfield(stageW, stageH);
   }}
 
@@ -1673,7 +1835,12 @@ def build_inject_js(assets: dict) -> bytes:
 
     const mo = new MutationObserver(scheduleScan);
     mo.observe(document.body, {{ childList: true, subtree: true }});
+    const rootMo = new MutationObserver(scheduleScan);
+    rootMo.observe(document.documentElement, {{ attributes: true, attributeFilter: ['class', 'data-theme', 'style'] }});
+    rootMo.observe(document.body, {{ attributes: true, attributeFilter: ['class', 'data-theme', 'style'] }});
     window.addEventListener('resize', scheduleScan, {{ passive: true }});
+    setTimeout(scheduleScan, 500);
+    setTimeout(scheduleScan, 1600);
   }}
 
 {file_ctx_js}

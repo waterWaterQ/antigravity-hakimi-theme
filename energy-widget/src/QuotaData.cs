@@ -6,18 +6,29 @@ using System.Text.Json.Serialization;
 
 namespace AntigravityEnergy;
 
+[JsonConverter(typeof(JsonStringEnumConverter<WidgetDisplayMode>))]
+public enum WidgetDisplayMode { Expanded, Collapsed, Hidden }
+
 public sealed class AppSettings
 {
     public static string Root => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
     public static string SettingsPath => Path.Combine(Root, "settings.json");
 
-    public string Anchor { get; set; } = "bottom-right"; // bottom-right | bottom-left | top-right | top-left | custom
+    public const string DefaultAnchor = "sidebar-bottom";
+    public string Anchor { get; set; } = DefaultAnchor;
     public string ActiveGroupId { get; set; } = "gemini-models";
     public int PollIntervalSeconds { get; set; } = 20;
     public int ContextLimitTokens { get; set; } = 300_000;
-    public double CustomOffsetX { get; set; } = 0;
-    public double CustomOffsetY { get; set; } = 0;
     public double SidebarEstimate { get; set; } = 248;
+    public double? OffsetX { get; set; }
+    public double? OffsetY { get; set; }
+    public WidgetDisplayMode DisplayMode { get; set; } = WidgetDisplayMode.Expanded;
+    public WidgetDisplayMode ResumeMode { get; set; } = WidgetDisplayMode.Expanded;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? CustomOffsetX { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? CustomOffsetY { get; set; }
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
@@ -35,6 +46,15 @@ public sealed class AppSettings
                 if (loaded is not null)
                 {
                     if (loaded.ContextLimitTokens < 32_000) loaded.ContextLimitTokens = 300_000;
+                    if (string.IsNullOrEmpty(loaded.Anchor) || loaded.Anchor is "composer-top" or "top-center")
+                        loaded.Anchor = DefaultAnchor;
+                    if (!Enum.IsDefined(loaded.DisplayMode)) loaded.DisplayMode = WidgetDisplayMode.Expanded;
+                    loaded.ResumeMode = loaded.DisplayMode switch
+                    {
+                        WidgetDisplayMode.Hidden when loaded.ResumeMode == WidgetDisplayMode.Collapsed => WidgetDisplayMode.Collapsed,
+                        WidgetDisplayMode.Collapsed => WidgetDisplayMode.Collapsed,
+                        _ => WidgetDisplayMode.Expanded
+                    };
                     return loaded;
                 }
             }
@@ -48,9 +68,14 @@ public sealed class AppSettings
         try
         {
             Directory.CreateDirectory(Root);
-            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(this, JsonOpts), Encoding.UTF8);
+            string tempPath = SettingsPath + ".tmp";
+            File.WriteAllText(tempPath, JsonSerializer.Serialize(this, JsonOpts), Encoding.UTF8);
+            File.Move(tempPath, SettingsPath, overwrite: true);
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Program.LogError(ex);
+        }
     }
 }
 

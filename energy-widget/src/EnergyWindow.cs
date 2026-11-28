@@ -12,18 +12,16 @@ using System.Windows.Threading;
 
 namespace AntigravityEnergy;
 
-public sealed class EnergyWindow : Window
+public sealed partial class EnergyWindow : Window
 {
     private const double CompactWidth = 200;
     private const double DetailsWidth = 266;
     private const double OuterPadding = 12;
-    private const double SnapRadius = 72;
 
     private readonly AppSettings _settings;
     private readonly bool _previewMode;
     private readonly DispatcherTimer _pollTimer;
     private readonly DispatcherTimer _ctxTimer;
-    private readonly DispatcherTimer _trackTimer;
 
     private QuotaSnapshot _snapshot = QuotaSnapshot.Sample();
     private ContextSnapshot _context = ContextSnapshot.Sample();
@@ -35,10 +33,6 @@ public sealed class EnergyWindow : Window
     private bool _detailsOpen;
     private bool _fetching;
     private bool _fetchingCtx;
-    private IntPtr _hostHwnd;
-    private bool _dragging;
-    private Point _dragStartScreen;
-    private Point _dragStartWindow;
 
     // Root shell
     private readonly Grid _rootGrid;
@@ -46,6 +40,8 @@ public sealed class EnergyWindow : Window
     private readonly Border _auroraLayer;
     private readonly StackPanel _compactView;
     private readonly StackPanel _detailsView;
+    private readonly Border _capsuleView;
+    private readonly TextBlock _capsuleSummary;
 
     // Compact view elements
     private readonly TextBlock _poolStar;
@@ -70,19 +66,13 @@ public sealed class EnergyWindow : Window
         _settings = settings;
         _previewMode = previewMode;
 
-        if (_settings.Anchor is "composer-top" or "top-center")
-        {
-            _settings.Anchor = "sidebar-bottom";
-            if (!previewMode) _settings.Save();
-        }
-
         Title = "AntigravityEnergy";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
-        Topmost = true;
+        ShowActivated = false;
         SizeToContent = SizeToContent.WidthAndHeight;
         FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
         UseLayoutRounding = true;
@@ -111,6 +101,7 @@ public sealed class EnergyWindow : Window
         var header = new Grid { Margin = new Thickness(0, 0, 0, 9) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var chipStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -149,6 +140,9 @@ public sealed class EnergyWindow : Window
         };
         Grid.SetColumn(planPill, 2);
         header.Children.Add(planPill);
+        var foldButton = MakeFoldButton();
+        Grid.SetColumn(foldButton, 3);
+        header.Children.Add(foldButton);
         _compactView.Children.Add(header);
 
         // Track 1: 5h Short-Term Energy
@@ -227,10 +221,21 @@ public sealed class EnergyWindow : Window
             Visibility = Visibility.Collapsed
         };
 
+        _capsuleSummary = MakeLabel("", "#F4E2BC", 10.5, FontWeights.SemiBold, new Thickness(0));
+        _capsuleSummary.HorizontalAlignment = HorizontalAlignment.Center;
+        _capsuleView = new Border
+        {
+            Width = 139,
+            Height = 26,
+            ToolTip = "5 小时额度与上下文用量 · 单击展开，拖动调整位置",
+            Child = _capsuleSummary
+        };
+
         var innerHost = new Grid();
         innerHost.Children.Add(_auroraLayer);
         innerHost.Children.Add(_compactView);
         innerHost.Children.Add(_detailsView);
+        innerHost.Children.Add(_capsuleView);
 
         // Star-Orbit velvet indigo shell + champagne-gold-to-lavender fine border
         var shellGrad = new LinearGradientBrush(
@@ -268,6 +273,7 @@ public sealed class EnergyWindow : Window
         _cardShell.MouseLeftButtonDown += OnCardMouseDown;
         _cardShell.MouseMove += OnCardMouseMove;
         _cardShell.MouseLeftButtonUp += OnCardMouseUp;
+        _cardShell.LostMouseCapture += (_, _) => CancelCardPress();
         _cardShell.MouseRightButtonUp += OnCardRightClick;
 
         _rootGrid.Children.Add(_cardShell);
@@ -279,15 +285,7 @@ public sealed class EnergyWindow : Window
         _ctxTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
         _ctxTimer.Tick += async (_, _) => await RefreshContextFastAsync();
 
-        _trackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
-        _trackTimer.Tick += (_, _) => SyncToHost();
-
-        Loaded += OnLoaded;
-        Deactivated += (_, _) =>
-        {
-            if (!_previewMode && _detailsOpen) ToggleDetails(false);
-        };
-
+        UpdateCardMode();
         ApplyData(_snapshot, _context);
     }
 
@@ -325,20 +323,6 @@ public sealed class EnergyWindow : Window
         return wrap;
     }
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        Native.MakeToolWindow(hwnd);
-
-        if (_previewMode) return;
-
-        SyncToHost(force: true);
-        _trackTimer.Start();
-        _ctxTimer.Start();
-        _pollTimer.Start();
-        await RefreshAllAsync();
-    }
-
     private void OnPoolSwitchClick(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
@@ -355,73 +339,17 @@ public sealed class EnergyWindow : Window
         ApplyData(_snapshot, _context);
     }
 
-    private void OnCardMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.Handled) return;
-        _dragging = false;
-        _dragStartScreen = PointToScreen(e.GetPosition(this));
-        _dragStartWindow = new Point(Left, Top);
-        _cardShell.CaptureMouse();
-    }
-
-    private void OnCardMouseMove(object sender, MouseEventArgs e)
-    {
-        if (!_cardShell.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed) return;
-        var current = PointToScreen(e.GetPosition(this));
-        double dx = current.X - _dragStartScreen.X;
-        double dy = current.Y - _dragStartScreen.Y;
-        if (!_dragging && Math.Sqrt(dx * dx + dy * dy) >= 5) _dragging = true;
-        if (_dragging)
-        {
-            var scale = VisualTreeHelper.GetDpi(this);
-            Left = _dragStartWindow.X + dx / scale.DpiScaleX;
-            Top = _dragStartWindow.Y + dy / scale.DpiScaleY;
-        }
-    }
-
-    private void OnCardMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        if (!_cardShell.IsMouseCaptured) return;
-        _cardShell.ReleaseMouseCapture();
-
-        if (_dragging)
-        {
-            _dragging = false;
-            SnapAfterDrag();
-        }
-        else
-        {
-            // Click to expand, click again anywhere on the card to collapse!
-            ToggleDetails(!_detailsOpen);
-        }
-    }
-
-    private void SnapAfterDrag()
-    {
-        if (_hostHwnd == IntPtr.Zero || !Native.IsWindow(_hostHwnd)) return;
-        var anchors = ComputeCornerAnchors(_hostHwnd, ActualWidth, ActualHeight, out double hostLeft, out double hostTop);
-        var current = new Point(Left, Top);
-        var nearest = anchors.OrderBy(kv => (kv.Value - current).Length).First();
-        if ((nearest.Value - current).Length <= SnapRadius)
-        {
-            _settings.Anchor = nearest.Key;
-            Left = nearest.Value.X;
-            Top = nearest.Value.Y;
-        }
-        else
-        {
-            _settings.Anchor = "custom";
-            _settings.CustomOffsetX = Left - hostLeft;
-            _settings.CustomOffsetY = Top - hostTop;
-        }
-        _settings.Save();
-    }
-
     private void OnCardRightClick(object sender, MouseButtonEventArgs e)
     {
         var menu = BuildDarkContextMenu();
         menu.PlacementTarget = _cardShell;
         menu.Placement = PlacementMode.MousePoint;
+        _cardMenu = menu;
+        menu.Closed += (_, _) =>
+        {
+            _cardMenu = null;
+            QueuePlacementRefresh();
+        };
         menu.IsOpen = true;
     }
 
@@ -450,7 +378,8 @@ public sealed class EnergyWindow : Window
         }
 
         menu.Items.Add(Item("立即刷新额度与上下文", async () => await RefreshAllAsync()));
-        menu.Items.Add(Item(_detailsOpen ? "收起上下文详情" : "展开上下文详情", () => ToggleDetails(!_detailsOpen)));
+        if (VisibleMode == WidgetDisplayMode.Expanded)
+            menu.Items.Add(Item(_detailsOpen ? "收起上下文详情" : "展开上下文详情", () => ToggleDetails(!_detailsOpen)));
         menu.Items.Add(Item("切换模型池 (Gemini / Claude)", SwitchPool));
         menu.Items.Add(new Separator { Background = EnergyPalette.Brush("#20FFFFFF") });
 
@@ -466,14 +395,13 @@ public sealed class EnergyWindow : Window
         {
             menu.Items.Add(Item(label, () =>
             {
-                _settings.Anchor = key;
-                _settings.Save();
-                SyncToHost(force: true);
+                SelectAnchor(key);
             }, _settings.Anchor == key));
         }
 
         menu.Items.Add(new Separator { Background = EnergyPalette.Brush("#20FFFFFF") });
-        menu.Items.Add(Item("退出能量条", () => Close()));
+        menu.Items.Add(Item(VisibleMode == WidgetDisplayMode.Expanded ? "微缩折叠能量条" : "展开能量条", ToggleFold));
+        menu.Items.Add(Item("退出能量条", Close));
         return menu;
     }
 
@@ -481,10 +409,8 @@ public sealed class EnergyWindow : Window
     {
         if (_detailsOpen == open) return;
         _detailsOpen = open;
-        _compactView.Visibility = open ? Visibility.Collapsed : Visibility.Visible;
-        _detailsView.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        UpdateLayout();
-        if (!_previewMode) SyncToHost(force: true);
+        UpdateCardMode();
+        SyncToHost();
     }
 
     public async Task RefreshAllAsync()
@@ -629,6 +555,7 @@ public sealed class EnergyWindow : Window
         }
 
         _creditsFooterText.Text = snap.AiCredits is double c ? $"✦ {Math.Round(c):0}" : "";
+        _capsuleSummary.Text = $"✦  5h {_fivePctText.Text}  ·  {_ctxFooterText.Text}";
         RebuildDetailsView(snap, ctx);
     }
 
@@ -685,8 +612,11 @@ public sealed class EnergyWindow : Window
             Padding = new Thickness(6, 2, 2, 2)
         };
         closeBtn.MouseLeftButtonDown += (_, e) => { e.Handled = true; ToggleDetails(false); };
-        Grid.SetColumn(closeBtn, 3);
-        header.Children.Add(closeBtn);
+        var titleActions = new StackPanel { Orientation = Orientation.Horizontal };
+        titleActions.Children.Add(closeBtn);
+        titleActions.Children.Add(MakeFoldButton());
+        Grid.SetColumn(titleActions, 3);
+        header.Children.Add(titleActions);
         _detailsView.Children.Add(header);
 
         // Context Hero Card
@@ -976,10 +906,8 @@ public sealed class EnergyWindow : Window
             btn.MouseLeftButtonDown += (_, e) =>
             {
                 e.Handled = true;
-                _settings.Anchor = key;
-                _settings.Save();
+                SelectAnchor(key);
                 RebuildDetailsView(_snapshot, _context);
-                SyncToHost(force: true);
             };
             actions.Children.Add(btn);
         }
@@ -1018,18 +946,11 @@ public sealed class EnergyWindow : Window
         return g;
     }
 
-    private Dictionary<string, Point> ComputeCornerAnchors(IntPtr hostHwnd, double winW, double winH, out double hostLeft, out double hostTop)
+    private Dictionary<string, Point> ComputeCornerAnchors(double hostW, double hostH, double winW, double winH)
     {
-        var cr = Native.ClientRect(hostHwnd);
-        double dpi = GetDpiScale(hostHwnd);
-        hostLeft = cr.Left / dpi;
-        hostTop = cr.Top / dpi;
-        double hostW = cr.Width / dpi;
-        double hostH = cr.Height / dpi;
-
         double sidebar = Math.Min(_settings.SidebarEstimate, Math.Max(40, hostW - 340));
-        double chatLeft = hostLeft + sidebar;
-        double chatTop = hostTop + 44;
+        double chatLeft = sidebar;
+        double chatTop = 44;
         double chatW = Math.Max(260, hostW - sidebar);
         double chatH = Math.Max(200, hostH - 44);
 
@@ -1043,8 +964,8 @@ public sealed class EnergyWindow : Window
         double top = chatTop + 12 - OuterPadding;
         double bottom = Math.Max(top, chatTop + chatH - bottomInset - winH + OuterPadding);
 
-        double sidebarLeft = hostLeft + 8 - OuterPadding;
-        double sidebarBottom = Math.Max(hostTop + 52 - OuterPadding, hostTop + hostH - 46 - winH + OuterPadding);
+        double sidebarLeft = 8 - OuterPadding;
+        double sidebarBottom = Math.Max(52 - OuterPadding, hostH - 46 - winH + OuterPadding);
 
         return new Dictionary<string, Point>
         {
@@ -1054,47 +975,6 @@ public sealed class EnergyWindow : Window
             ["bottom-left"] = new(left, bottom),
             ["bottom-right"] = new(right, bottom)
         };
-    }
-
-    private void SyncToHost(bool force = false)
-    {
-        if (_dragging || _previewMode) return;
-        _hostHwnd = Native.FindHost(_hostHwnd);
-        if (_hostHwnd == IntPtr.Zero || Native.IsIconic(_hostHwnd) || !Native.IsWindowVisible(_hostHwnd))
-        {
-            if (Visibility == Visibility.Visible) Hide();
-            return;
-        }
-
-        var fg = Native.GetForegroundWindow();
-        var myHwnd = new WindowInteropHelper(this).Handle;
-        if (fg != _hostHwnd && fg != myHwnd)
-        {
-            if (Visibility == Visibility.Visible) Hide();
-            return;
-        }
-
-        if (Visibility != Visibility.Visible) Show();
-
-        double w = ActualWidth > 0 ? ActualWidth : CompactWidth + OuterPadding * 2;
-        double h = ActualHeight > 0 ? ActualHeight : 144;
-        var anchors = ComputeCornerAnchors(_hostHwnd, w, h, out double hostLeft, out double hostTop);
-
-        Point target = _settings.Anchor == "custom"
-            ? new Point(hostLeft + _settings.CustomOffsetX, hostTop + _settings.CustomOffsetY)
-            : anchors.GetValueOrDefault(_settings.Anchor, anchors["sidebar-bottom"]);
-
-        if (force || Math.Abs(Left - target.X) > 1 || Math.Abs(Top - target.Y) > 1)
-        {
-            Left = target.X;
-            Top = target.Y;
-        }
-    }
-
-    private static double GetDpiScale(IntPtr hwnd)
-    {
-        uint dpi = Native.GetDpiForWindow(hwnd);
-        return dpi > 0 ? dpi / 96.0 : 1.0;
     }
 
     private static TextBlock MakeLabel(string text, string hex, double size, FontWeight weight, Thickness margin)
