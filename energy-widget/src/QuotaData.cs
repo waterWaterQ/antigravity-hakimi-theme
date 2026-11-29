@@ -351,7 +351,7 @@ public sealed class QuotaSnapshot
     [JsonPropertyName("fetched_at")] public DateTimeOffset? FetchedAt { get; set; }
     [JsonPropertyName("source")] public string Source { get; set; } = "";
     [JsonPropertyName("account_email")] public string AccountEmail { get; set; } = "";
-    [JsonPropertyName("account_plan")] public string AccountPlan { get; set; } = "Google AI Pro";
+    [JsonPropertyName("account_plan")] public string AccountPlan { get; set; } = "";
     [JsonPropertyName("ai_credits")] public double? AiCredits { get; set; }
     [JsonPropertyName("groups")] public List<QuotaGroup> Groups { get; set; } = [];
     [JsonPropertyName("summary_note")] public string SummaryNote { get; set; } = "";
@@ -492,44 +492,93 @@ public static class QuotaProbe
 
     public static async Task<QuotaSnapshot> FetchAsync(CancellationToken ct = default)
     {
-        string exe = FindProbeExecutable();
-        if (!File.Exists(exe))
-            return new QuotaSnapshot { Error = "未找到探测组件" };
+        string legacyExe = FindProbeExecutable();
+        QuotaSnapshot? legacyResult = null;
+        if (File.Exists(legacyExe))
+        {
+            legacyResult = await RunProbeAsync(legacyExe, officialCli: false, ct);
+            if (legacyResult.Error is null || ct.IsCancellationRequested) return legacyResult;
+        }
 
+        string? cli = FindOfficialCli();
+        return cli is null
+            ? legacyResult ?? new QuotaSnapshot { Error = "未找到 Antigravity CLI（agy）或旧版额度探测组件" }
+            : await RunProbeAsync(cli, officialCli: true, ct);
+    }
+
+    private static string? FindOfficialCli()
+    {
+        string[] locations =
+        [
+            Path.Combine(AppSettings.Root, "tools"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "agy", "bin")
+        ];
+        var pathEntries = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator,
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return locations.Concat(pathEntries)
+            .Select(directory => directory.Trim('"'))
+            .Where(Path.IsPathFullyQualified)
+            .Select(directory => Path.Combine(directory, "agy.exe"))
+            .FirstOrDefault(File.Exists);
+    }
+
+    private static async Task<QuotaSnapshot> RunProbeAsync(string exe, bool officialCli, CancellationToken ct)
+    {
         try
         {
             var psi = new ProcessStartInfo(exe)
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                RedirectStandardInput = officialCli,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8,
                 StandardErrorEncoding = Encoding.UTF8
             };
-            psi.ArgumentList.Add("--probe");
-            psi.ArgumentList.Add("--json");
+            if (officialCli)
+            {
+                psi.WorkingDirectory = Path.GetDirectoryName(exe)!;
+                foreach (string arg in new[] { "--print", "/usage", "--output-format", "json", "--print-timeout", "10s" })
+                    psi.ArgumentList.Add(arg);
+            }
+            else
+            {
+                psi.ArgumentList.Add("--probe");
+                psi.ArgumentList.Add("--json");
+            }
 
             using var proc = Process.Start(psi);
             if (proc is null) return new QuotaSnapshot { Error = "无法启动探测进程" };
+            if (officialCli) proc.StandardInput.Close();
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(officialCli ? 15 : 10));
 
             var outTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
             var errTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-            await proc.WaitForExitAsync(timeoutCts.Token);
+            try
+            {
+                await proc.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                await Task.WhenAll(outTask, errTask);
+                throw;
+            }
 
             string stdout = (await outTask).Trim();
             string stderr = (await errTask).Trim();
-            if (string.IsNullOrWhiteSpace(stdout))
-                return new QuotaSnapshot { Error = string.IsNullOrWhiteSpace(stderr) ? "未连接到 Antigravity" : stderr };
+            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+                return new QuotaSnapshot { Error = ProbeFailure(officialCli, stderr + "\n" + stdout) };
 
             int jsonStart = stdout.IndexOf('{');
             if (jsonStart > 0) stdout = stdout[jsonStart..];
-            var snap = JsonSerializer.Deserialize<QuotaSnapshot>(stdout, JsonOpts);
-            if (snap is null || snap.Groups.Count == 0)
-                return new QuotaSnapshot { Error = "额度数据解析为空" };
+            var snap = officialCli ? ParseOfficialUsage(stdout) : JsonSerializer.Deserialize<QuotaSnapshot>(stdout, JsonOpts);
+            if (snap?.Groups is not { Count: > 0 })
+                return new QuotaSnapshot { Error = ProbeFailure(officialCli, stdout + "\n" + stderr) };
             snap.FetchedAt ??= DateTimeOffset.Now;
             return snap;
         }
@@ -537,9 +586,88 @@ public static class QuotaProbe
         {
             return new QuotaSnapshot { Error = "读取超时" };
         }
-        catch (Exception ex)
+        catch (JsonException)
         {
-            return new QuotaSnapshot { Error = $"读取失败: {ex.Message}" };
+            return new QuotaSnapshot { Error = "额度来源返回了无法识别的数据" };
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return new QuotaSnapshot { Error = "无法运行额度探测组件" };
         }
     }
+
+    private static string ProbeFailure(bool officialCli, string output)
+    {
+        if (!officialCli) return "旧版探测组件没有返回额度数据";
+        if (output.Contains("sign in", StringComparison.OrdinalIgnoreCase) ||
+            output.Contains("log in", StringComparison.OrdinalIgnoreCase) ||
+            output.Contains("not logged in", StringComparison.OrdinalIgnoreCase) ||
+            output.Contains("not authenticated", StringComparison.OrdinalIgnoreCase))
+            return "请先在 Antigravity CLI 登录，再刷新额度";
+        return "Antigravity CLI 没有返回额度数据";
+    }
+
+    private static QuotaSnapshot? ParseOfficialUsage(string json)
+    {
+        var command = JsonSerializer.Deserialize<CliResult>(json, JsonOpts)?.Command;
+        if (command?.Name != "usage" || command.Data?.Groups is not { } groups) return null;
+
+        var snapshot = new QuotaSnapshot { Source = "antigravity_cli" };
+        foreach (var item in groups)
+        {
+            if (item?.Buckets is not { } buckets || string.IsNullOrWhiteSpace(item.Name)) continue;
+            var group = new QuotaGroup { DisplayName = item.Name, ShortLabel = item.Name };
+            foreach (var bucket in buckets)
+            {
+                if (bucket?.RemainingFraction is not double fraction || !double.IsFinite(fraction)) continue;
+                var kind = bucket.Window switch
+                {
+                    "5h" => "five_hour",
+                    "weekly" => "weekly",
+                    _ => null
+                };
+                if (kind is null) continue;
+                group.Buckets.Add(new QuotaBucket
+                {
+                    BucketId = bucket.Id ?? "",
+                    DisplayName = bucket.Name ?? "",
+                    Cadence = new BucketCadence { Kind = kind },
+                    WindowMinutes = kind == "weekly" ? 10080 : 300,
+                    RemainingFraction = fraction,
+                    ResetTime = DateTimeOffset.TryParse(bucket.ResetTime, out var reset) ? reset : null
+                });
+            }
+            if (group.Buckets.Count == 0) continue;
+
+            if (group.Buckets.Any(b => b.BucketId.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)))
+            {
+                group.Id = "gemini-models";
+                group.ShortLabel = "Gemini";
+                group.AccentKey = "gemini";
+            }
+            else if (group.Buckets.Any(b => b.BucketId.StartsWith("3p-", StringComparison.OrdinalIgnoreCase)))
+            {
+                group.Id = "claude-and-gpt-models";
+                group.ShortLabel = "Claude/GPT";
+                group.AccentKey = "claude";
+            }
+            else
+            {
+                group.Id = group.DisplayName;
+            }
+            snapshot.Groups.Add(group);
+        }
+        return snapshot;
+    }
+
+    private sealed record CliResult(CliCommand? Command);
+    private sealed record CliCommand(string? Name, CliQuotaData? Data);
+    private sealed record CliQuotaData(List<CliQuotaGroup?>? Groups);
+    private sealed record CliQuotaGroup(string? Name, List<CliQuotaBucket?>? Buckets);
+    private sealed record CliQuotaBucket(
+        string? Id,
+        string? Name,
+        string? Window,
+        [property: JsonPropertyName("remaining_fraction")] double? RemainingFraction,
+        [property: JsonPropertyName("reset_time")] string? ResetTime);
 }

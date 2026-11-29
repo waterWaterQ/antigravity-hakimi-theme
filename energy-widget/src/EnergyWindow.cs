@@ -23,7 +23,7 @@ public sealed partial class EnergyWindow : Window
     private readonly DispatcherTimer _pollTimer;
     private readonly DispatcherTimer _ctxTimer;
 
-    private QuotaSnapshot _snapshot = QuotaSnapshot.Sample();
+    private QuotaSnapshot _snapshot = new();
     private ContextSnapshot _context = ContextSnapshot.Sample();
     private List<ConversationSummary> _recentConversations = [];
     private string? _pinnedConversationId;
@@ -47,6 +47,7 @@ public sealed partial class EnergyWindow : Window
     private readonly TextBlock _poolStar;
     private readonly TextBlock _poolNameText;
     private readonly Border _poolSwitchChip;
+    private readonly Border _planPill;
     private readonly TextBlock _planMiniBadge;
 
     private readonly TextBlock _fiveResetText;
@@ -127,8 +128,8 @@ public sealed partial class EnergyWindow : Window
         Grid.SetColumn(_poolSwitchChip, 0);
         header.Children.Add(_poolSwitchChip);
 
-        _planMiniBadge = MakeLabel("Pro", "#F4E2BC", 10, FontWeights.SemiBold, new Thickness(0));
-        var planPill = new Border
+        _planMiniBadge = MakeLabel("", "#F4E2BC", 10, FontWeights.SemiBold, new Thickness(0));
+        _planPill = new Border
         {
             Padding = new Thickness(6.5, 1.5, 6.5, 1.5),
             CornerRadius = new CornerRadius(7),
@@ -138,8 +139,8 @@ public sealed partial class EnergyWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Child = _planMiniBadge
         };
-        Grid.SetColumn(planPill, 2);
-        header.Children.Add(planPill);
+        Grid.SetColumn(_planPill, 2);
+        header.Children.Add(_planPill);
         var foldButton = MakeFoldButton();
         Grid.SetColumn(foldButton, 3);
         header.Children.Add(foldButton);
@@ -309,12 +310,12 @@ public sealed partial class EnergyWindow : Window
         topRow.Children.Add(lbl);
 
         // Soft lavender clock reset time
-        resetText = MakeLabel("↻01:52", "#B8B2D6", 11, FontWeights.Medium, new Thickness(0, 0, 6, 0));
+        resetText = MakeLabel("", "#B8B2D6", 11, FontWeights.Medium, new Thickness(0, 0, 6, 0));
         resetText.HorizontalAlignment = HorizontalAlignment.Right;
         Grid.SetColumn(resetText, 1);
         topRow.Children.Add(resetText);
 
-        pctText = MakeLabel("72%", "#EAB308", 12.5, FontWeights.Bold, new Thickness(0));
+        pctText = MakeLabel("--", "#B8B2D6", 12.5, FontWeights.Bold, new Thickness(0));
         Grid.SetColumn(pctText, 2);
         topRow.Children.Add(pctText);
 
@@ -427,10 +428,10 @@ public sealed partial class EnergyWindow : Window
         {
             var snap = await QuotaProbe.FetchAsync();
             if (snap.Error is null || _snapshot.Groups.Count == 0)
-            {
                 _snapshot = snap;
-                ApplyData(_snapshot, _context);
-            }
+            else
+                _snapshot.Error = snap.Error;
+            ApplyData(_snapshot, _context);
         }
         finally
         {
@@ -501,40 +502,28 @@ public sealed partial class EnergyWindow : Window
 
         string plan = snap.AccountPlan ?? "";
         string planShort = plan.Contains("Ultra", StringComparison.OrdinalIgnoreCase) ? "Ultra"
-            : plan.Contains("Pro", StringComparison.OrdinalIgnoreCase) ? "Pro" : "Free";
+            : plan.Contains("Pro", StringComparison.OrdinalIgnoreCase) ? "Pro"
+            : plan.Contains("Free", StringComparison.OrdinalIgnoreCase) ? "Free" : "";
         _planMiniBadge.Text = planShort;
+        _planPill.Visibility = planShort.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-        if (active is null)
+        _poolNameText.Text = active is null ? "Antigravity" :
+            string.IsNullOrWhiteSpace(active.ShortLabel) ? active.DisplayName : active.ShortLabel;
+        _poolStar.Foreground = EnergyPalette.Brush(isGemini ? "#9894F2" : "#F4C97A");
+        _poolSwitchChip.Background = EnergyPalette.Brush(isGemini ? "#248884E0" : "#24D99A3A");
+        _poolSwitchChip.BorderBrush = EnergyPalette.Brush(isGemini ? "#48EDD5A2" : "#54F4C97A");
+        SetQuotaTrack(active?.FiveHour, _fivePctText, _fiveResetText, _fiveFill, weekly: false);
+        SetQuotaTrack(active?.Weekly, _weekPctText, _weekResetText, _weekFill, weekly: true);
+
+        string? quotaMessage = snap.Error;
+        if (active is null) _fiveResetText.Text = quotaMessage is null ? "读取中" : "额度不可用";
+        else if (quotaMessage is not null)
         {
-            _poolNameText.Text = "Antigravity";
-            _fivePctText.Text = "--";
-            _fiveResetText.Text = snap.Error ?? "等待连接";
-            _weekPctText.Text = "--";
-            _weekResetText.Text = "";
-            UpdateBar(_fiveFill, 0, CompactWidth);
-            UpdateBar(_weekFill, 0, CompactWidth);
+            _fiveResetText.Text = "待更新";
+            quotaMessage = $"额度刷新失败，显示上次数据（{snap.FetchedAt?.ToLocalTime():HH:mm}）\n{quotaMessage}";
         }
-        else
-        {
-            _poolNameText.Text = isGemini ? "Gemini" : "Claude";
-            _poolStar.Foreground = EnergyPalette.Brush(isGemini ? "#9894F2" : "#F4C97A");
-            _poolSwitchChip.Background = EnergyPalette.Brush(isGemini ? "#248884E0" : "#24D99A3A");
-            _poolSwitchChip.BorderBrush = EnergyPalette.Brush(isGemini ? "#48EDD5A2" : "#54F4C97A");
-
-            var five = active.FiveHour;
-            double fivePct = five?.RemainingPercent ?? 0;
-            UpdateBar(_fiveFill, fivePct, CompactWidth);
-            _fivePctText.Text = $"{Math.Round(fivePct):0}%";
-            _fivePctText.Foreground = EnergyPalette.Brush(EnergyPalette.At(fivePct));
-            _fiveResetText.Text = $"↻{five?.FormatResetClock(false) ?? "--"}";
-
-            var week = active.Weekly;
-            double weekPct = week?.RemainingPercent ?? 0;
-            UpdateBar(_weekFill, weekPct, CompactWidth);
-            _weekPctText.Text = $"{Math.Round(weekPct):0}%";
-            _weekPctText.Foreground = EnergyPalette.Brush(EnergyPalette.At(weekPct));
-            _weekResetText.Text = $"↻{week?.FormatResetClock(true) ?? "--"}";
-        }
+        _fiveResetText.ToolTip = quotaMessage;
+        _poolSwitchChip.ToolTip = quotaMessage ?? "点击切换模型池";
 
         // Context ring in compact footer: fuller = closer to red, emptier = green
         if (ctx.HasData)
@@ -555,8 +544,23 @@ public sealed partial class EnergyWindow : Window
         }
 
         _creditsFooterText.Text = snap.AiCredits is double c ? $"✦ {Math.Round(c):0}" : "";
-        _capsuleSummary.Text = $"✦  5h {_fivePctText.Text}  ·  {_ctxFooterText.Text}";
+        string capsuleQuota = snap.Error is null ? $"✦  5h {_fivePctText.Text}"
+            : active is null ? "额度不可用" : $"↻  5h {_fivePctText.Text}";
+        _capsuleSummary.Text = $"{capsuleQuota}  ·  {_ctxFooterText.Text}";
+        _capsuleView.ToolTip = quotaMessage ?? "5 小时额度与上下文用量 · 单击展开，拖动调整位置";
         RebuildDetailsView(snap, ctx);
+    }
+
+    private static string QuotaPercentLabel(QuotaBucket? bucket) =>
+        bucket is null ? "--" : $"{Math.Round(bucket.RemainingPercent):0}%";
+
+    private static void SetQuotaTrack(QuotaBucket? bucket, TextBlock percent, TextBlock reset, Border fill, bool weekly)
+    {
+        double remaining = bucket?.RemainingPercent ?? 0;
+        UpdateBar(fill, remaining, CompactWidth);
+        percent.Text = QuotaPercentLabel(bucket);
+        percent.Foreground = bucket is null ? EnergyPalette.Brush("#B8B2D6") : EnergyPalette.Brush(EnergyPalette.At(remaining));
+        reset.Text = bucket is null ? "" : $"↻{bucket.FormatResetClock(weekly)}";
     }
 
     private void UpdateAuroraAccent(bool isGemini)
@@ -597,7 +601,8 @@ public sealed partial class EnergyWindow : Window
             BorderBrush = EnergyPalette.Brush("#40818CF8"),
             BorderThickness = new Thickness(1),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = MakeLabel(string.IsNullOrWhiteSpace(snap.AccountPlan) ? "Pro" : snap.AccountPlan, "#C7D2FE", 10.5, FontWeights.SemiBold, new Thickness(0))
+            Visibility = string.IsNullOrWhiteSpace(snap.AccountPlan) ? Visibility.Collapsed : Visibility.Visible,
+            Child = MakeLabel(snap.AccountPlan ?? "", "#C7D2FE", 10.5, FontWeights.SemiBold, new Thickness(0))
         };
         Grid.SetColumn(planBadge, 1);
         header.Children.Add(planBadge);
@@ -821,11 +826,17 @@ public sealed partial class EnergyWindow : Window
         statsBox.Children.Add(MakeStatRow("本对话累计", ctx.HasData ? $"{ContextSnapshot.FormatCompact(ctx.TotalTokens)} · {ctx.ModelTurns} 轮" : "--"));
 
         var active = snap.FindGroup(_settings.ActiveGroupId);
+        if (snap.Error is not null)
+        {
+            var status = MakeStatRow("额度", active is null ? "不可用" : "显示上次数据");
+            status.ToolTip = snap.Error;
+            statsBox.Children.Add(status);
+        }
         var secondary = snap.Groups.FirstOrDefault(g => g != active);
         if (secondary is not null)
         {
-            string secName = secondary.AccentKey.Equals("gemini", StringComparison.OrdinalIgnoreCase) ? "Gemini 池" : "Claude / GPT 池";
-            string secVal = $"5h {Math.Round(secondary.FiveHour?.RemainingPercent ?? 0):0}% · 周 {Math.Round(secondary.Weekly?.RemainingPercent ?? 0):0}%";
+            string secName = string.IsNullOrWhiteSpace(secondary.ShortLabel) ? secondary.DisplayName : secondary.ShortLabel;
+            string secVal = $"5h {QuotaPercentLabel(secondary.FiveHour)} · 周 {QuotaPercentLabel(secondary.Weekly)}";
             statsBox.Children.Add(MakeStatRow(secName, secVal));
         }
         _detailsView.Children.Add(statsBox);

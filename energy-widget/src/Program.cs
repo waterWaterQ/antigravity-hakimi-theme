@@ -34,7 +34,7 @@ public static class Program
             var ctx = TranscriptContextReader.ReadLatest();
             string outPath = Path.Combine(AppSettings.Root, "state", "probe.json");
             Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
-            File.WriteAllText(outPath, JsonSerializer.Serialize(new { snap, ctx }, new JsonSerializerOptions { WriteIndented = true }));
+            File.WriteAllText(outPath, JsonSerializer.Serialize(new { snap, ctx, quotaError = snap.Error }, new JsonSerializerOptions { WriteIndented = true }));
             return;
         }
 

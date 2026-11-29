@@ -36,7 +36,7 @@
 - **原生贴合侧边栏**：轻量 WPF 悬浮卡片，自动吸附在 Antigravity 左侧栏底部（`⚙ 设置` 上方），随主窗口移动、缩放、最小化自动跟随隐藏。
 - **实时双指标监控**：
   - 展示当前模型组（如 Gemini / Claude）的 **5 小时 / 每周配额进度条**与重置倒计时；
-  - 实时显示当前对话 **上下文占用百分比**与积分余额。
+  - 实时显示当前对话 **上下文占用百分比**，额度来源提供积分余额时一并显示。
 - **开箱即用 + 完整源码**：内附预编译版本（`energy-widget/bin-v5/`）及全部 C# 源码（`energy-widget/src/`）。
 
 ### 3. 专属双向表情包插件（`hakimi-meme/`）
@@ -87,6 +87,7 @@ python hakimi_theme_patch.py uninstall            # 100% 无损卸载
 > **前提**：Windows 系统需安装 [.NET 8.0 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)（x64）。
 
 - **直接启动**：进入 `energy-widget/` 目录，双击 **`打开能量条.cmd`** 即可自动吸附在 Antigravity 左下角。
+- 要启用实时额度，可继续使用已有的旧版额度探测组件，也可安装并登录 Google 单独分发的 Antigravity CLI（`agy`）。能量条会自动识别，默认每 20 秒刷新。消费版账户请查阅 Google 对第三方 CLI 集成的支持说明。 [CLI 安装指南](https://antigravity.google/docs/getting-started?tab=cli) · [Google FAQ](https://antigravity.google/docs/faq/)
 - **开启开机自动守护**：右键 **`Enable-Autostart.ps1`** -> `使用 PowerShell 运行`（关闭则运行 `Disable-Autostart.ps1`）。
 - **手动关闭**：运行 **`Stop.ps1`**，或在能量条卡片上右键退出。
 - **从源码自行编译**：
