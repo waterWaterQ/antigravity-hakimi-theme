@@ -76,16 +76,14 @@ def do_install(explicit_path: str | None) -> int:
         if sticker_rc != 0:
             print("[警告] 表情包缩小补丁安装未完成，可稍后单独重试。")
 
-    print("\n[4/4] 正在启动左下角悬浮能量条...")
-    exe = ROOT / "energy-widget" / "bin-v5" / "AntigravityEnergy.exe"
-    if exe.is_file() and os.name == "nt":
+    print("\n[4/4] 正在安装 Antigravity 窗口内嵌能量条...")
+    host_rc = 0
+    if os.name == "nt":
         kill_proc("AntigravityEnergy.exe")
-        time.sleep(0.3)
-        subprocess.Popen([str(exe), "--watch"], cwd=str(exe.parent), creationflags=subprocess.DETACHED_PROCESS)
-        print("已启动 AntigravityEnergy 悬浮能量条！")
+        host_rc = run_py(ROOT / "energy-widget" / "host_component.py", ["install", *extra])
 
-    if sticker_rc != 0:
-        return sticker_rc
+    if sticker_rc or host_rc:
+        return sticker_rc or host_rc
     print("\n✨ 全部安装完成！现在重新打开 Antigravity 即可享受完整星轨三件套！")
     return 0
 
@@ -107,7 +105,10 @@ def do_uninstall(explicit_path: str | None) -> int:
     if css_py.is_file():
         sticker_rc = run_py(css_py, ["uninstall", *extra])
 
-    print("\n[3/3] 正在关闭能量条开机自启...")
+    print("\n[3/3] 正在移除能量条宿主组件与旧版开机自启...")
+    host_rc = 0
+    if os.name == "nt":
+        host_rc = run_py(ROOT / "energy-widget" / "host_component.py", ["uninstall", *extra])
     ps1 = ROOT / "energy-widget" / "Disable-Autostart.ps1"
     if ps1.is_file() and os.name == "nt":
         subprocess.run(
@@ -115,9 +116,9 @@ def do_uninstall(explicit_path: str | None) -> int:
             check=False,
         )
 
-    if theme_rc != 0 or sticker_rc != 0:
+    if theme_rc or sticker_rc or host_rc:
         print("\n[警告] 补丁卸载未完成，请查看上方错误。")
-        return theme_rc or sticker_rc
+        return theme_rc or sticker_rc or host_rc
     print("\n✨ 已移除星轨皮肤与表情包样式补丁。")
     return 0
 

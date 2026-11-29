@@ -422,11 +422,12 @@ public sealed partial class EnergyWindow : Window
 
     private async Task RefreshQuotaOnlyAsync()
     {
-        if (_fetching) return;
+        if (_closed || _fetching || _quotaLifetime.IsCancellationRequested) return;
         _fetching = true;
         try
         {
-            var snap = await QuotaProbe.FetchAsync();
+            var snap = await QuotaProbe.FetchAsync(_quotaLifetime.Token);
+            if (_closed || _quotaLifetime.IsCancellationRequested) return;
             if (snap.Error is null || _snapshot.Groups.Count == 0)
                 _snapshot = snap;
             else

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace AntigravityEnergy;
 
@@ -33,6 +34,32 @@ public static class Native
         public uint Flags;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobBasicLimits
+    {
+        public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public nuint MinimumWorkingSetSize, MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public nuint Affinity;
+        public uint PriorityClass, SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobIoCounters
+    {
+        public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+        public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobExtendedLimits
+    {
+        public JobBasicLimits Basic;
+        public JobIoCounters Io;
+        public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+    }
+
     public const int GwlExStyle = -20;
     public const long WsExToolWindow = 0x00000080L;
     public const long WsExNoActivate = 0x08000000L;
@@ -58,6 +85,8 @@ public static class Native
     private const uint MonitorDefaultToNearest = 2;
     private const uint WinEventOutOfContext = 0;
     private const uint WinEventSkipOwnProcess = 2;
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x2000;
 
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr p);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
@@ -83,6 +112,25 @@ public static class Native
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, WinEventDelegate callback, uint pid, uint thread, uint flags);
     [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("kernel32.dll", EntryPoint = "CreateJobObjectW", CharSet = CharSet.Unicode)] private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string? name);
+    [DllImport("kernel32.dll")] private static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref JobExtendedLimits limits, uint size);
+    [DllImport("kernel32.dll")] private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+
+    public static SafeFileHandle? TryAttachProbeJob(Process process)
+    {
+        var job = CreateJobObject(IntPtr.Zero, null);
+        var limits = new JobExtendedLimits { Basic = new JobBasicLimits { LimitFlags = JobObjectLimitKillOnJobClose } };
+        try
+        {
+            if (!job.IsInvalid &&
+                SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, (uint)Marshal.SizeOf<JobExtendedLimits>()) &&
+                AssignProcessToJobObject(job, process.Handle))
+                return job;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        job.Dispose();
+        return null;
+    }
 
     public static IntPtr HookWindowEvents(uint first, uint last, WinEventDelegate callback, uint pid = 0)
     {
@@ -129,17 +177,18 @@ public static class Native
         return true;
     }
 
-    private static bool IsAntigravityMainWindow(IntPtr h)
+    private static bool IsAntigravityMainWindow(IntPtr h, uint requiredPid)
     {
         if (h == IntPtr.Zero || !IsWindowVisible(h) || GetWindow(h, GwOwner) != IntPtr.Zero) return false;
         GetWindowThreadProcessId(h, out var pid);
-        if (pid == 0) return false;
+        if (pid == 0 || (requiredPid != 0 && pid != requiredPid)) return false;
 
         var className = new StringBuilder(64);
         if (GetClassName(h, className, className.Capacity) == 0 ||
             !string.Equals(className.ToString(), "Chrome_WidgetWin_1", StringComparison.Ordinal)) return false;
         if ((GetWindowLongPtr(h, GwlExStyle).ToInt64() & WsExToolWindow) != 0) return false;
         if (IsCloaked(h)) return false;
+        if (requiredPid != 0) return true;
 
         try
         {
@@ -162,18 +211,18 @@ public static class Native
         return false;
     }
 
-    public static IntPtr FindHost(IntPtr foreground, IntPtr preferred)
+    public static IntPtr FindHost(IntPtr foreground, IntPtr preferred, uint requiredPid = 0)
     {
         for (var h = foreground; h != IntPtr.Zero; h = GetWindow(h, GwOwner))
         {
-            if (IsAntigravityMainWindow(h)) return h;
+            if (IsAntigravityMainWindow(h, requiredPid)) return h;
         }
-        if (IsAntigravityMainWindow(preferred)) return preferred;
+        if (IsAntigravityMainWindow(preferred, requiredPid)) return preferred;
 
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, _) =>
         {
-            if (!IsAntigravityMainWindow(h)) return true;
+            if (!IsAntigravityMainWindow(h, requiredPid)) return true;
             found = h;
             return false;
         }, IntPtr.Zero);

@@ -550,24 +550,27 @@ public static class QuotaProbe
 
             using var proc = Process.Start(psi);
             if (proc is null) return new QuotaSnapshot { Error = "无法启动探测进程" };
+            using var job = Native.TryAttachProbeJob(proc);
             if (officialCli) proc.StandardInput.Close();
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(officialCli ? 15 : 10));
-
             var outTask = proc.StandardOutput.ReadToEndAsync(timeoutCts.Token);
             var errTask = proc.StandardError.ReadToEndAsync(timeoutCts.Token);
-            try
+            var exitTask = proc.WaitForExitAsync(timeoutCts.Token);
+            // Cancel the child before the I/O continuations can dispose this registration.
+            using var stopProbe = timeoutCts.Token.Register(() =>
             {
-                await proc.WaitForExitAsync(timeoutCts.Token);
-            }
-            catch (OperationCanceledException)
-            {
+                if (job is not null)
+                {
+                    job.Dispose();
+                    return;
+                }
                 try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
                 catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
-                await Task.WhenAll(outTask, errTask);
-                throw;
-            }
+            });
+
+            await Task.WhenAll(exitTask, outTask, errTask);
 
             string stdout = (await outTask).Trim();
             string stderr = (await errTask).Trim();

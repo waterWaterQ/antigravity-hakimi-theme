@@ -48,6 +48,9 @@ public sealed partial class EnergyWindow
     private DateTime _nextTrackErrorUtc;
     private readonly DispatcherTimer _reconnectTimer = new() { Interval = TimeSpan.FromSeconds(2.5) };
     private readonly DispatcherTimer _pressTimer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly CancellationTokenSource _quotaLifetime = new();
+
+    internal uint BoundHostPid { get; init; }
 
     private bool _pressing;
     private bool _dragging;
@@ -80,13 +83,21 @@ public sealed partial class EnergyWindow
         _closed = true;
         _reconnectTimer.Stop();
         _ctxTimer.Stop();
-        _pollTimer.Stop();
+        StopQuotaRefresh();
         EndCardPress();
         if (_foregroundHook != IntPtr.Zero) Native.UnhookWinEvent(_foregroundHook);
         UnhookHostEvents();
         _source?.RemoveHook(WindowMessage);
         _tray?.Dispose();
         base.OnClosed(e);
+    }
+
+    internal void StopQuotaRefresh()
+    {
+        if (_quotaLifetime.IsCancellationRequested) return;
+        _pollTimer.Stop();
+        _quotaLifetime.Cancel();
+        _quotaLifetime.Dispose();
     }
 
     private void UnhookHostEvents()
@@ -104,7 +115,7 @@ public sealed partial class EnergyWindow
         if (_foregroundHook == IntPtr.Zero)
             _foregroundHook = Native.HookWindowEvents(Native.EventSystemForeground, Native.EventSystemForeground, _winEvent);
 
-        var host = Native.FindHost(foreground, _hostHwnd);
+        var host = Native.FindHost(foreground, _hostHwnd, BoundHostPid);
         uint pid = 0;
         if (host != IntPtr.Zero) Native.GetWindowThreadProcessId(host, out pid);
         if (host != _hostHwnd || pid != _hostPid)

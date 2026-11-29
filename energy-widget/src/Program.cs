@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -38,9 +39,56 @@ public static class Program
             return;
         }
 
-        using var mutex = new Mutex(true, PanelMutexName, out bool isFirst);
-        if (!isFirst) return;
+        int hostArg = Array.IndexOf(args, "--host-pid");
+        using var host = OpenHost(args, hostArg);
+        if (host is null) return;
 
+        using var mutex = new Mutex(false, PanelMutexName);
+        try
+        {
+            var wait = hostArg >= 0 ? TimeSpan.FromSeconds(8) : TimeSpan.Zero;
+            if (!mutex.WaitOne(wait)) return;
+        }
+        catch (AbandonedMutexException) { }
+        try
+        {
+            if (!host.HasExited) RunAttached(host);
+        }
+        finally
+        {
+            mutex.ReleaseMutex();
+        }
+    }
+
+    private static Process? OpenHost(string[] args, int hostArg)
+    {
+        int pid;
+        if (hostArg >= 0)
+        {
+            if (hostArg + 1 >= args.Length || !int.TryParse(args[hostArg + 1], out pid) || pid <= 0) return null;
+        }
+        else
+        {
+            var hwnd = Native.FindHost(Native.GetForegroundWindow(), IntPtr.Zero);
+            if (hwnd == IntPtr.Zero) return null;
+            Native.GetWindowThreadProcessId(hwnd, out uint ownerPid);
+            pid = (int)ownerPid;
+        }
+
+        Process? host = null;
+        try
+        {
+            host = Process.GetProcessById(pid);
+            if (!host.HasExited && string.Equals(host.ProcessName, "Antigravity", StringComparison.OrdinalIgnoreCase))
+                return host;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        host?.Dispose();
+        return null;
+    }
+
+    private static void RunAttached(Process host)
+    {
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         app.DispatcherUnhandledException += (_, e) =>
         {
@@ -48,13 +96,35 @@ public static class Program
             e.Handled = true;
         };
 
-        // Existing --watch launchers also use this resident instance. It can
-        // bind to a host that opens later without first showing the WPF window.
-        var window = new EnergyWindow(AppSettings.Load());
+        var window = new EnergyWindow(AppSettings.Load()) { BoundHostPid = (uint)host.Id };
         app.MainWindow = window;
-        app.Startup += (_, _) => window.Start();
-        app.Run();
-        mutex.ReleaseMutex();
+
+        void HostExited(object? sender, EventArgs e) =>
+            app.Dispatcher.BeginInvoke(new Action(app.Shutdown));
+
+        host.Exited += HostExited;
+        try
+        {
+            host.EnableRaisingEvents = true;
+        }
+        catch (InvalidOperationException) when (host.HasExited)
+        {
+            return;
+        }
+        app.Startup += (_, _) =>
+        {
+            if (host.HasExited) app.Shutdown();
+            else window.Start();
+        };
+        try
+        {
+            app.Run();
+        }
+        finally
+        {
+            window.StopQuotaRefresh();
+            host.Exited -= HostExited;
+        }
     }
 
     internal static void LogError(Exception exception)

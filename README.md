@@ -33,11 +33,12 @@
   - 安装前自动备份 `app.asar.hakimi-bak`，卸载可 100% 逐字节还原。
 
 ### 2. 左下角悬浮额度 & 上下文能量条（`energy-widget/`）
-- **原生贴合侧边栏**：轻量 WPF 悬浮卡片，自动吸附在 Antigravity 左侧栏底部（`⚙ 设置` 上方），随主窗口移动、缩放、最小化自动跟随隐藏。
+- **内嵌侧边栏**：能量条显示在 Antigravity 左侧栏底部（`⚙ 设置` 上方），随主窗口移动、缩放和关闭。卡片支持微缩和窗口内拖动。
+- **托盘入口**：在 Antigravity 现有托盘图标的「能量条」菜单中可完全隐藏、恢复、切换形态或重置位置。
 - **实时双指标监控**：
   - 展示当前模型组（如 Gemini / Claude）的 **5 小时 / 每周配额进度条**与重置倒计时；
   - 实时显示当前对话 **上下文占用百分比**，额度来源提供积分余额时一并显示。
-- **开箱即用 + 完整源码**：内附预编译版本（`energy-widget/bin-v5/`）及全部 C# 源码（`energy-widget/src/`）。
+- **完整源码**：内嵌版本位于 `energy-widget/embedded-*.cjs`，旧版独立浮窗的 C# 源码与预编译版本仍可用于兼容。
 
 ### 3. 专属双向表情包插件（`hakimi-meme/`）
 - **310 张手绘表情内置**：157 张哈基米 + 153 张小克，支持按人设一键挑图与暗号零图片 Token 互动。
@@ -50,10 +51,10 @@
 
 ### ⚡ 推荐：一键全部安装 / 官方更新后 3 秒一键恢复
 
-> **前提**：电脑已安装 Python 3.10+（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。表情包插件还需要 Antigravity 能通过 `PATH` 找到 Node.js（`node`），能量条需要下文所列的 .NET Desktop Runtime。
+> **前提**：电脑已安装 Python 3.10+（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。表情包插件还需要 Antigravity 能通过 `PATH` 找到 Node.js（`node`）。
 
 1. **下载本项目**并解压到本地目录。
-2. 直接双击根目录的 **`一键全部安装.bat`**（自动关闭 Antigravity → 安装星轨皮肤与右键增强 → 同步表情包插件与 136×136 补丁 → 启动左下角能量条）。
+2. 直接双击根目录的 **`一键全部安装.bat`**（自动关闭 Antigravity → 安装星轨皮肤与右键增强 → 同步表情包插件与 136×136 补丁 → 安装能量条宿主组件）。
    - 如果你的 Antigravity 装在自定义目录导致未自动探测到，**直接把 `Antigravity.exe` 或 `resources\app.asar` 拖到 `一键全部安装.bat` 图标上松手**即可！
 3. 重新打开 Antigravity 生效！
 
@@ -84,13 +85,11 @@ python hakimi_theme_patch.py uninstall            # 100% 无损卸载
 
 ### 二、启动左下角悬浮能量条
 
-> **前提**：Windows 系统需安装 [.NET 8.0 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)（x64）。
-
-- **直接启动**：进入 `energy-widget/` 目录，双击 **`打开能量条.cmd`** 即可自动吸附在 Antigravity 左下角。
-- 要启用实时额度，可继续使用已有的旧版额度探测组件，也可安装并登录 Google 单独分发的 Antigravity CLI（`agy`）。能量条会自动识别，默认每 20 秒刷新。消费版账户请查阅 Google 对第三方 CLI 集成的支持说明。 [CLI 安装指南](https://antigravity.google/docs/getting-started?tab=cli) · [Google FAQ](https://antigravity.google/docs/faq/)
-- **开启开机自动守护**：右键 **`Enable-Autostart.ps1`** -> `使用 PowerShell 运行`（关闭则运行 `Disable-Autostart.ps1`）。
-- **手动关闭**：运行 **`Stop.ps1`**，或在能量条卡片上右键退出。
-- **从源码自行编译**：
+- **安装内嵌版**：完全退出客户端（含托盘），在项目根目录运行 `python -B energy-widget/host_component.py install`，再用原快捷方式打开 Antigravity。若迁移项目目录或官方更新覆盖了归档，重新安装组件即可。
+- **实时额度来源**：安装并登录 Google 单独分发的 Antigravity CLI（`agy`），内嵌版会自动识别，默认每 20 秒刷新。 [CLI 安装指南](https://antigravity.google/docs/getting-started?tab=cli) · [Google FAQ](https://antigravity.google/docs/faq/)
+- **显隐与重置**：右键 Antigravity 的托盘图标，打开「能量条」菜单。
+- **卸载启动组件**：完全退出客户端后运行 `python -B energy-widget/host_component.py uninstall`。
+- **旧版 WPF 浮窗**：`打开能量条.cmd` 和 `Stop.ps1` 是兼容入口。仅此版本需要 [.NET 8.0 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)，可用以下命令从源码编译：
   ```powershell
   cd energy-widget/src
   dotnet build -c Release -o ../bin-v5
